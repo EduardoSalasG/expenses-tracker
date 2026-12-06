@@ -343,20 +343,54 @@ describe('InMemoryCategoryRepository translations', () => {
 });
 
 describe('InMemoryPushDeliveryRepository', () => {
-  it('claims a pending delivery once until it is marked for retry', async () => {
+  async function createDeliveries(now: () => Date = () => new Date()) {
     const subscriptions = new InMemoryPushSubscriptionRepository();
     await subscriptions.upsert({ userId: 'user-1', endpoint: 'https://push.example/subscription', p256dh: 'key', auth: 'auth' });
     const subscription = (await subscriptions.listActiveByUserIds(['user-1']))[0];
-    const deliveries = new InMemoryPushDeliveryRepository(subscriptions);
+    const deliveries = new InMemoryPushDeliveryRepository(subscriptions, now);
     await deliveries.enqueue({ expenseId: 'expense-1', subscriptionId: subscription.id, payload: { title: 'Gasto creado', body: 'Casa', url: '/expenses' } });
+    return deliveries;
+  }
 
-    const firstClaim = await deliveries.takePending(10);
-    const secondClaim = await deliveries.takePending(10);
-    await deliveries.markFailed(firstClaim[0].id, 'retry');
-    const retryClaim = await deliveries.takePending(10);
+  it('schedules a failed delivery with backoff instead of making it immediately eligible', async () => {
+    let current = new Date('2026-12-06T00:00:00Z');
+    const deliveries = await createDeliveries(() => current);
 
-    expect(firstClaim).toHaveLength(1);
-    expect(secondClaim).toEqual([]);
-    expect(retryClaim).toHaveLength(1);
+    const [delivery] = await deliveries.takePending(10);
+    await deliveries.markFailed(delivery.id, 'retry');
+
+    expect(await deliveries.takePending(10)).toEqual([]);
+    expect(await deliveries.peekNextRunAt()).toEqual(new Date(current.getTime() + 2_000));
+
+    current = new Date(current.getTime() + 2_000);
+    expect(await deliveries.takePending(10)).toHaveLength(1);
+  });
+
+  it('stops automatic retries after five failed attempts', async () => {
+    let current = new Date('2026-12-06T00:00:00Z');
+    const deliveries = await createDeliveries(() => current);
+
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      const [delivery] = await deliveries.takePending(10);
+      expect(delivery).toBeDefined();
+      await deliveries.markFailed(delivery.id, `failure ${attempt}`);
+      if (attempt < 5) current = new Date(current.getTime() + 300_000);
+    }
+
+    expect(await deliveries.peekNextRunAt()).toBeUndefined();
+    expect(await deliveries.takePending(10)).toEqual([]);
+  });
+
+  it('recovers a processing delivery only after its lease expires', async () => {
+    let current = new Date('2026-12-06T00:00:00Z');
+    const deliveries = await createDeliveries(() => current);
+
+    const [delivery] = await deliveries.takePending(10);
+    expect(delivery).toBeDefined();
+    current = new Date(current.getTime() + 299_999);
+    expect(await deliveries.takePending(10)).toEqual([]);
+
+    current = new Date(current.getTime() + 1);
+    expect(await deliveries.takePending(10)).toHaveLength(1);
   });
 });

@@ -1,6 +1,7 @@
 import webpush from 'web-push';
 import { loadConfig } from './config.js';
 import { createContainer } from './container.js';
+import { processPushDeliveryBatch } from './push-delivery-worker.js';
 
 const config = loadConfig();
 if (!config.vapidPublicKey || !config.vapidPrivateKey) throw new Error('VAPID keys are required to process Push deliveries.');
@@ -8,19 +9,16 @@ webpush.setVapidDetails(config.vapidSubject, config.vapidPublicKey, config.vapid
 const container = createContainer(config);
 
 try {
-  const deliveries = await container.pushDeliveries.takePending(100);
-  for (const delivery of deliveries) {
-    try {
-      await webpush.sendNotification({ endpoint: delivery.endpoint, keys: { p256dh: delivery.p256dh, auth: delivery.auth } }, JSON.stringify(delivery.payload));
-      await container.pushDeliveries.markSent(delivery.id);
-      container.logger.info('push_delivery_sent', { deliveryId: delivery.id });
-    } catch (error) {
-      const statusCode = typeof error === 'object' && error !== null && 'statusCode' in error ? Number((error as { statusCode: unknown }).statusCode) : undefined;
-      if (statusCode === 404 || statusCode === 410) await container.pushSubscriptions.deactivate(delivery.subscriptionId);
-      await container.pushDeliveries.markFailed(delivery.id, statusCode ? `Push provider returned ${statusCode}.` : 'Push provider failed.');
-      container.logger.warn('push_delivery_failed', { deliveryId: delivery.id, statusCode: statusCode ?? 'unknown' });
-    }
-  }
+  const result = await processPushDeliveryBatch({
+    deliveries: container.pushDeliveries,
+    subscriptions: container.pushSubscriptions,
+    logger: container.logger,
+    send: (delivery) => webpush.sendNotification(
+      { endpoint: delivery.endpoint, keys: { p256dh: delivery.p256dh, auth: delivery.auth } },
+      JSON.stringify(delivery.payload)
+    )
+  }, Number(process.env.PUSH_DELIVERY_BATCH_SIZE ?? 100));
+  container.logger.info('Push delivery worker finished.', { processed: result.processed, nextRunAt: result.nextRunAt?.toISOString() });
 } finally {
   await container.close();
 }

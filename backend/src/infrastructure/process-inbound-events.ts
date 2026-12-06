@@ -4,8 +4,8 @@ import { InboundMessagingService } from '../interfaces/http/services/inbound-mes
 
 const container = createContainer(loadConfig());
 try {
-  const processed = await new InboundMessagingService(container).processPending(Number(process.env.INBOUND_EVENT_BATCH_SIZE ?? 25));
-  container.logger.info('Inbound event worker finished.', { processed });
+  const result = await new InboundMessagingService(container).processPending(Number(process.env.INBOUND_EVENT_BATCH_SIZE ?? 25));
+  container.logger.info('Inbound event worker finished.', { processed: result.processed, nextRunAt: result.nextRunAt?.toISOString() });
 } finally {
   await container.close();
 }

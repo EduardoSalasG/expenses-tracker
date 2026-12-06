@@ -1,9 +1,11 @@
 import { createApp } from './interfaces/http/app.js';
 import { createContainer } from './infrastructure/container.js';
 import { loadConfig } from './infrastructure/config.js';
+import { startWakeOnDemandQueues } from './infrastructure/start-wake-on-demand-queues.js';
 
 const config = loadConfig();
 const container = createContainer(config);
+startWakeOnDemandQueues(container);
 const app = createApp(container);
 
 const server = app.listen(config.port, () => {

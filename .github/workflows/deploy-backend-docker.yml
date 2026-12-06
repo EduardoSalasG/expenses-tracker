@@ -129,12 +129,10 @@ jobs:
                 exit 1
               fi
 
-              # A running container can hide a restart loop. Verify the selected
-              # runtime image contains the worker entrypoint before replacing the
-              # healthy production services.
-              if ! docker compose run --rm --no-deps -T --interactive=false --entrypoint sh expenses-tracker-inbound-worker \
-                -c 'test -f dist/infrastructure/process-inbound-events-daemon.js'; then
-                echo "Selected image does not contain the inbound worker daemon."
+              # Verify the selected runtime image contains the embedded queue
+              # scheduler before replacing the healthy production API.
+              if ! docker run --rm --entrypoint sh "$BACKEND_IMAGE" -c 'test -f dist/infrastructure/in-process-queue-scheduler.js'; then
+                echo "Selected image does not contain the embedded queue scheduler."
                 exit 1
               fi
 
@@ -143,7 +141,7 @@ jobs:
               docker compose run --rm --no-deps -T --interactive=false expenses-tracker-backend node dist/infrastructure/db-runner.js bootstrap
               # Idempotent: assigns a personal financial account to legacy user-owned rows.
               docker compose run --rm --no-deps -T --interactive=false expenses-tracker-backend node dist/infrastructure/db-backfill-financial-accounts.js
-              docker compose up -d --force-recreate --remove-orphans --pull never expenses-tracker-backend expenses-tracker-inbound-worker expenses-tracker-push-worker
+              docker compose up -d --force-recreate --remove-orphans --pull never expenses-tracker-backend
 
               # Best effort: an LLM outage must never fail an otherwise healthy deploy.
               if ! docker compose run --rm --no-deps -T --interactive=false expenses-tracker-backend node dist/infrastructure/db-backfill-category-translations.js; then
@@ -152,7 +150,7 @@ jobs:
 
               expected_image_id=$(docker image inspect "$BACKEND_IMAGE" --format '{{.Id}}')
               echo "Expected image ID: $expected_image_id"
-              for service in expenses-tracker-backend expenses-tracker-inbound-worker expenses-tracker-push-worker; do
+              for service in expenses-tracker-backend; do
                 running_image_id=$(docker inspect "$service" --format '{{.Image}}')
                 running_config_image=$(docker inspect "$service" --format '{{.Config.Image}}')
                 running_state=$(docker inspect "$service" --format '{{.State.Running}}')
@@ -206,19 +204,11 @@ jobs:
                 exit 1
               fi
 
-              worker_started=false
+              scheduler_started=false
               for attempt in $(seq 1 15); do
-                worker_running=$(docker inspect expenses-tracker-inbound-worker --format '{{.State.Running}}')
-                worker_restart_count=$(docker inspect expenses-tracker-inbound-worker --format '{{.RestartCount}}')
-                if [ "$worker_running" != "true" ] || [ "$worker_restart_count" != "0" ]; then
-                  echo "Inbound worker is not stable after deploy. Running: $worker_running; restarts: $worker_restart_count"
-                  docker compose ps
-                  docker logs --tail=200 expenses-tracker-inbound-worker || true
-                  exit 1
-                fi
-
-                if docker logs --tail=100 expenses-tracker-inbound-worker | grep -F '"message":"inbound_worker_started"' > /dev/null; then
-                  worker_started=true
+                if docker logs --tail=100 expenses-tracker-backend | grep -F 'wake_on_demand_queues_registered' > /dev/null; then
+                  scheduler_started=true
+                  break
                 fi
 
                 if [ "$attempt" -lt 15 ]; then
@@ -226,39 +216,21 @@ jobs:
                 fi
               done
 
-              if [ "$worker_started" != "true" ]; then
-                echo "Inbound worker did not emit its startup signal after deploy."
+              if [ "$scheduler_started" != "true" ]; then
+                echo "Backend did not register wake-on-demand queues after deploy."
                 docker compose ps
-                docker logs --tail=200 expenses-tracker-inbound-worker || true
+                docker logs --tail=200 expenses-tracker-backend || true
                 exit 1
               fi
 
-              push_worker_started=false
-              for attempt in $(seq 1 15); do
-                push_worker_running=$(docker inspect expenses-tracker-push-worker --format '{{.State.Running}}')
-                push_worker_restart_count=$(docker inspect expenses-tracker-push-worker --format '{{.RestartCount}}')
-                if [ "$push_worker_running" != "true" ] || [ "$push_worker_restart_count" != "0" ]; then
-                  echo "Push worker is not stable after deploy. Running: $push_worker_running; restarts: $push_worker_restart_count"
+              for legacy_worker in expenses-tracker-inbound-worker expenses-tracker-push-worker; do
+                if docker ps --format '{{.Names}}' | grep -Fx "$legacy_worker" > /dev/null; then
+                  echo "Legacy polling worker is still running after deploy."
                   docker compose ps
-                  docker logs --tail=200 expenses-tracker-push-worker || true
+                  docker logs --tail=100 "$legacy_worker" || true
                   exit 1
                 fi
-
-                if docker logs --tail=100 expenses-tracker-push-worker | grep -F 'push_delivery_worker_started' > /dev/null; then
-                  push_worker_started=true
-                fi
-
-                if [ "$attempt" -lt 15 ]; then
-                  sleep 1
-                fi
               done
-
-              if [ "$push_worker_started" != "true" ]; then
-                echo "Push worker did not emit its startup signal after deploy."
-                docker compose ps
-                docker logs --tail=200 expenses-tracker-push-worker || true
-                exit 1
-              fi
 
               docker image prune -a -f --filter "until=168h"
           EOF

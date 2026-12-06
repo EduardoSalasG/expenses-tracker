@@ -6,6 +6,18 @@ La política y el flujo de publicación están en [docs/versioning.md](docs/vers
 
 ## [Unreleased]
 
+## [0.6.8] - 2026-12-06
+
+### Fixed
+
+- Los eventos inbound y entregas push se procesan mediante colas durables wake-on-demand dentro del backend, eliminando el polling continuo que impedía la suspensión scale-to-zero de Neon en horas sin actividad.
+- Los reintentos push usan backoff exponencial persistente y terminan después de cinco intentos automáticos, evitando ciclos calientes ante errores transitorios del proveedor.
+- Los eventos inbound interrumpidos recuperan leases expirados sin depender de un worker separado.
+
+### Removed
+
+- Se retiran los contenedores always-on `expenses-tracker-inbound-worker` y `expenses-tracker-push-worker`, sus entrypoints daemon y los gates de despliegue basados en polling; los comandos one-shot quedan disponibles solo para recuperación manual.
+
 ## [0.6.7] - 2026-11-10
 
 ### Added

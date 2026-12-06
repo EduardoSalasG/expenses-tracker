@@ -8,6 +8,7 @@ export interface InboundEventRecord {
   attempts: number;
   status: 'pending' | 'processing' | 'processed' | 'dead_letter';
   nextAttemptAt: Date;
+  lockedAt?: Date;
 }
 
 export interface InboundEventStore {
@@ -15,4 +16,5 @@ export interface InboundEventStore {
   claim(input: { now: Date; limit?: number }): Promise<InboundEventRecord[]>;
   markProcessed(id: string): Promise<void>;
   markFailed(input: { id: string; attempts: number; now: Date; errorMessage: string }): Promise<void>;
+  peekNextRunAt(): Promise<Date | undefined>;
 }

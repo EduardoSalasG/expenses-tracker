@@ -317,4 +317,102 @@ describe('InboundMessagingService', () => {
     );
     expect(processInboundFinanceMessage.execute).not.toHaveBeenCalled();
   });
+
+  it('persists an inbound event and activates its drain without processing inside the request', async () => {
+    const inboundEvents = { enqueue: vi.fn().mockResolvedValue({ accepted: true }) };
+    const queueScheduler = { trigger: vi.fn() };
+    const processInboundFinanceMessage = { execute: vi.fn() };
+    const service = new InboundMessagingService({
+      logger: { info: vi.fn(), warn: vi.fn() },
+      inboundEvents,
+      queueScheduler,
+      useCases: { processInboundFinanceMessage }
+    } as never);
+
+    await service.enqueue({
+      channel: 'telegram',
+      providerName: 'Telegram',
+      bodyShape: 'message',
+      statuses: [],
+      messages: [{
+        channel: 'telegram',
+        fromPhoneNumber: 'tg:999',
+        providerUserId: '999',
+        replyTo: '999',
+        providerMessageId: 'provider-event-1',
+        message: 'gasté 5000 en almuerzo'
+      }]
+    });
+
+    expect(inboundEvents.enqueue).toHaveBeenCalledWith(expect.objectContaining({
+      channel: 'telegram',
+      providerEventId: 'provider-event-1'
+    }));
+    expect(queueScheduler.trigger).toHaveBeenCalledWith('inbound');
+    expect(processInboundFinanceMessage.execute).not.toHaveBeenCalled();
+  });
+
+  it('returns processed work and the next durable wake time after processing pending events', async () => {
+    const nextRunAt = new Date('2026-12-06T00:00:02Z');
+    const message = {
+      channel: 'telegram' as const,
+      fromPhoneNumber: 'tg:999',
+      providerUserId: '999',
+      replyTo: '999',
+      providerMessageId: 'provider-event-1',
+      message: 'gasté 5000 en almuerzo'
+    };
+    const inboundEvents = {
+      claim: vi.fn().mockResolvedValue([{ id: 'event-1', attempts: 1, payload: {
+        channel: 'telegram', providerName: 'Telegram', bodyShape: 'message', statuses: [], messages: [message]
+      } }]),
+      markProcessed: vi.fn().mockResolvedValue(undefined),
+      markFailed: vi.fn().mockResolvedValue(undefined),
+      peekNextRunAt: vi.fn().mockResolvedValue(nextRunAt)
+    };
+    const processInboundFinanceMessage = { execute: vi.fn().mockResolvedValue({ status: 'saved' }) };
+    const service = new InboundMessagingService({
+      logger: { info: vi.fn(), warn: vi.fn() },
+      config: { frontendPublicOrigin: 'https://example.test' },
+      inboundEvents,
+      useCases: { processInboundFinanceMessage }
+    } as never);
+
+    const result = await service.processPending(10);
+
+    expect(result).toEqual({ processed: 1, nextRunAt });
+    expect(inboundEvents.markProcessed).toHaveBeenCalledWith('event-1');
+    expect(inboundEvents.markFailed).not.toHaveBeenCalled();
+  });
+
+  it('marks transient processing failures and still returns the next durable wake time', async () => {
+    const nextRunAt = new Date('2026-12-06T00:00:02Z');
+    const message = {
+      channel: 'telegram' as const,
+      fromPhoneNumber: 'tg:999',
+      providerUserId: '999',
+      replyTo: '999',
+      message: 'gasté 5000 en almuerzo'
+    };
+    const inboundEvents = {
+      claim: vi.fn().mockResolvedValue([{ id: 'event-1', attempts: 1, payload: {
+        channel: 'telegram', providerName: 'Telegram', bodyShape: 'message', statuses: [], messages: [message]
+      } }]),
+      markProcessed: vi.fn().mockResolvedValue(undefined),
+      markFailed: vi.fn().mockResolvedValue(undefined),
+      peekNextRunAt: vi.fn().mockResolvedValue(nextRunAt)
+    };
+    const processInboundFinanceMessage = { execute: vi.fn().mockRejectedValue(new Error('interpreter unavailable')) };
+    const service = new InboundMessagingService({
+      logger: { info: vi.fn(), warn: vi.fn() },
+      config: { frontendPublicOrigin: 'https://example.test' },
+      inboundEvents,
+      useCases: { processInboundFinanceMessage }
+    } as never);
+
+    const result = await service.processPending(10);
+
+    expect(result).toEqual({ processed: 1, nextRunAt });
+    expect(inboundEvents.markFailed).toHaveBeenCalledWith(expect.objectContaining({ id: 'event-1', attempts: 1 }));
+  });
 });
