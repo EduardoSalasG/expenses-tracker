@@ -76,9 +76,11 @@ import { CategoryPreferenceService } from '../application/services/category-pref
 import { InMemoryRateLimitStore } from './rate-limit.store.js';
 import { InMemoryInboundEventStore } from './inbound-event.store.js';
 import { PostgresInboundEventStore } from './postgres-inbound-event.store.js';
+import { InProcessQueueScheduler } from './in-process-queue-scheduler.js';
 
 export function createContainer(config: AppConfig) {
   const logger = createLogger(config);
+  const queueScheduler = new InProcessQueueScheduler({ logger });
   const clock = { now: () => new Date() };
   const rateLimits = new InMemoryRateLimitStore();
   const pool = config.useInMemoryRepositories ? undefined : createPool(config);
@@ -126,7 +128,7 @@ export function createContainer(config: AppConfig) {
     paymentMethodOptions,
     financialAccounts,
     categoryTranslations,
-    new QueueSharedExpensePushUseCase(financialAccounts, pushSubscriptions, pushDeliveries)
+    new QueueSharedExpensePushUseCase(financialAccounts, pushSubscriptions, pushDeliveries, () => queueScheduler.trigger('push'))
   );
   const financialAccountsUseCases = new FinancialAccountsUseCases(
     financialAccounts,
@@ -169,11 +171,15 @@ export function createContainer(config: AppConfig) {
     messaging,
     rateLimits,
     inboundEvents,
+    queueScheduler,
     pushDeliveries,
     pushSubscriptions,
     categoryTranslations,
     categoryPreferences,
-    close: () => pool?.end() ?? Promise.resolve(),
+    close: async () => {
+      await queueScheduler.close();
+      await pool?.end();
+    },
     readinessCheck: async () => {
       if (!pool) {
         return { status: 'ok' as const, checks: { database: 'in-memory' } };

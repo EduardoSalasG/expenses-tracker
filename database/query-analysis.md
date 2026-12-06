@@ -83,6 +83,16 @@ This project uses direct parameterized SQL for simple reads/writes and PostgreSQ
   - Reason: single-row update with no cross-table transactional behavior.
   - Index: `users_pkey`.
 
+- Durable inbound webhook events: direct SQL claim/update.
+  - Query shape: atomic `UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED)` over due `pending` rows or expired `processing` leases, followed by terminal or retry updates.
+  - Reason: webhooks are acknowledged before processing, while leases make interrupted work recoverable without an always-on polling consumer.
+  - Indexes: `inbound_webhook_events_pending_idx` and `inbound_webhook_events_claim_idx` on status, next attempt, lease, and creation ordering.
+
+- Push delivery outbox: direct SQL claim/update.
+  - Query shape: atomic `UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED)` over active subscriptions, due `pending`/retryable `failed` rows, or expired `processing` leases.
+  - Reason: push sending is activated wake-on-demand inside the API process; persistent `next_attempt_at` values make retries finite without hot-loop polling.
+  - Indexes: `push_deliveries_claim_idx` and `push_deliveries_claim_next_attempt_idx` on status, next attempt, lease, and creation ordering.
+
 ## Required Analysis Command
 
 Run this before changing dashboard/report queries:

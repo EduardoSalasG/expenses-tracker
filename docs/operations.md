@@ -105,7 +105,7 @@ Monthly account reports are scheduled in version control by `.github/workflows/s
 docker compose run --rm --no-deps expenses-tracker-monthly-account-reports node dist/infrastructure/send-monthly-account-email-reports.js 2026-10
 ```
 
-`expenses-tracker-push-worker` runs continuously in production and polls the durable Push outbox every second (configurable with `PUSH_DELIVERY_POLL_INTERVAL_MS`). It must receive the VAPID keys from the production `.env`; the deployment recreates and verifies this service with the API and inbound worker.
+Push deliveries are persisted in the durable `push_deliveries` outbox before the expense response completes. The production API process activates its embedded wake-on-demand scheduler after new deliveries are enqueued; there is no always-on Push polling worker. VAPID keys must remain present in the production `.env`.
 
 Example cron shape:
 
@@ -181,39 +181,42 @@ If you need to simulate a proxied public visitor, send `X-Forwarded-For` with a 
 
 ## Production Hardening Notes
 
-## Durable inbound webhook worker
+## Durable inbound and push queues
 
-Webhooks verificados se guardan en `inbound_webhook_events` antes de responder. En producción, `expenses-tracker-inbound-worker` se inicia junto con la API mediante Compose y procesa la bandeja continuamente; no requiere cron ni un scheduler externo.
+Webhooks verificados se guardan en `inbound_webhook_events` antes de responder. Las entregas Push se guardan en `push_deliveries` antes de completar la creación del gasto compartido. En producción no existen contenedores `expenses-tracker-inbound-worker` ni `expenses-tracker-push-worker`: el proceso `expenses-tracker-backend` registra un scheduler wake-on-demand en memoria durante el arranque, hace un catch-up inicial de ambas colas y luego solo despierta trabajo cuando hubo actividad real, venció un retry persistente o expiró un lease.
 
 ```bash
-docker compose ps expenses-tracker-backend expenses-tracker-inbound-worker
-docker logs --tail=200 expenses-tracker-inbound-worker
+docker compose ps expenses-tracker-backend
+docker logs --tail=200 expenses-tracker-backend
 ```
 
-El worker reutiliza el mismo `.env` y la misma imagen SHA que la API. `INBOUND_EVENT_BATCH_SIZE` controla la cantidad máxima por tanda (predeterminado: `25`) e `INBOUND_EVENT_POLL_INTERVAL_MS` el intervalo cuando la bandeja está vacía (predeterminado: `1000`, mínimo efectivo: `250`). No es necesario declarar estas variables si los valores predeterminados son adecuados.
+La señal saneada de arranque es `wake_on_demand_queues_registered`. `INBOUND_EVENT_BATCH_SIZE` controla la cantidad máxima por tanda inbound (predeterminado: `25`) y `PUSH_DELIVERY_BATCH_SIZE` la cantidad máxima por tanda push (predeterminado: `100`). No existen variables de intervalo de polling porque el backend no consulta Postgres periódicamente cuando está en reposo.
 
-La clave única por canal/evento evita duplicados. Los fallos reintentan hasta tres veces con backoff y luego quedan en `dead_letter`; revisar conteos y errores saneados sin consultar ni registrar payloads completos. Para drenar manualmente una sola tanda durante recuperación, usar:
+La clave única por canal/evento evita duplicados inbound. Los fallos inbound reintentan hasta tres veces con backoff y luego quedan en `dead_letter`; los eventos `processing` vuelven a ser elegibles cuando su lease supera cinco minutos. Las entregas push reintentan con backoff exponencial acotado, dejan de reintentarse automáticamente después de cinco intentos y también recuperan leases `processing` expirados. Revisar conteos y errores saneados sin consultar ni registrar payloads completos.
+
+Para drenar manualmente una sola tanda durante diagnóstico o recuperación, usar comandos one-shot que terminan al completar:
 
 ```bash
 pnpm --filter @expenses-tracker/backend worker:inbound-events
+pnpm --filter @expenses-tracker/backend worker:push-deliveries
 ```
 
-El workflow de despliegue debe mostrar la misma imagen SHA para `expenses-tracker-backend` y `expenses-tracker-inbound-worker`, comprobar que el daemon existe dentro de la imagen y fallar si el worker no emite su señal de inicio o se reinicia. Para recuperar producción manualmente, usar siempre el SHA inmutable y recrear ambos servicios juntos:
+El workflow de despliegue debe mostrar la misma imagen SHA para `expenses-tracker-backend`, comprobar que la imagen contiene `dist/infrastructure/in-process-queue-scheduler.js`, verificar el log `wake_on_demand_queues_registered` y fallar si algún worker legacy de polling sigue ejecutándose. Para recuperar producción manualmente, usar siempre el SHA inmutable y recrear solo la API:
 
 ```bash
 export BACKEND_IMAGE=ghcr.io/eduardosalasg/expenses-tracker-backend:<commit-sha>
 docker pull "$BACKEND_IMAGE"
 docker compose config --images
-docker compose up -d --force-recreate --remove-orphans --pull never expenses-tracker-backend expenses-tracker-inbound-worker
-docker compose ps expenses-tracker-backend expenses-tracker-inbound-worker
-docker logs --tail=100 expenses-tracker-inbound-worker
+docker compose up -d --force-recreate --remove-orphans --pull never expenses-tracker-backend
+docker compose ps expenses-tracker-backend
+docker logs --tail=100 expenses-tracker-backend
 ```
 
-No ejecutar `docker compose up --remove-orphans` contra sólo la API: Compose puede retirar al worker como huérfano y dejar webhooks persistidos sin consumidor. No usar `latest` para recuperar o verificar producción.
+No recrear `expenses-tracker-inbound-worker` ni `expenses-tracker-push-worker`: esos nombres pertenecen a la topología legacy y el workflow los rechaza si quedan activos. No usar `latest` para recuperar o verificar producción.
 
 - Use `GET /health/live` for container liveness.
 - Use `GET /health/ready` for readiness; it verifies DB connectivity when PostgreSQL mode is enabled.
-- Monitor the `expenses-tracker-inbound-worker` container state and its sanitized logs; Docker restarts it with `unless-stopped` if its process exits unexpectedly.
+- Monitor the `expenses-tracker-backend` container state and its sanitized queue logs; Docker restarts it with `unless-stopped` if its process exits unexpectedly.
 - For large structural features that require historical backfill, do not rely on app startup hooks. Deliver:
   - incremental schema migration scripts
   - one explicit one-time backfill script for existing production data

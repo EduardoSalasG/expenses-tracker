@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../config.js';
 import { createPool } from '../database.js';
+import { PostgresInboundEventStore } from '../postgres-inbound-event.store.js';
 import {
   PostgresCategoryRepository,
   PostgresExpenseRepository,
@@ -227,7 +228,45 @@ describeIntegration('Postgres repositories integration', () => {
       expect(first.length + second.length).toBe(1);
       const claimed = first[0] ?? second[0];
       await deliveries.markFailed(claimed.id, 'simulated retry');
+      await expect(deliveries.takePending(1)).resolves.toHaveLength(0);
+      await expect(deliveries.peekNextRunAt()).resolves.toBeInstanceOf(Date);
+      await pool.query(
+        `update push_deliveries set next_attempt_at = now() - interval '1 second' where id = $1`,
+        [claimed.id]
+      );
       await expect(deliveries.takePending(1)).resolves.toHaveLength(1);
+    } finally {
+      await close();
+    }
+  });
+
+  it('recovers an inbound event only after its processing lease expires', async () => {
+    const { pool, close } = createIntegrationContext();
+    try {
+      const events = new PostgresInboundEventStore(pool);
+      const now = new Date();
+      await events.enqueue({
+        channel: 'telegram',
+        providerEventId: randomUUID(),
+        payload: { channel: 'telegram', providerName: 'Telegram', bodyShape: 'test', messages: [], statuses: [] },
+        now
+      });
+
+      const [claimed] = await events.claim({ now, limit: 1 });
+      expect(claimed.status).toBe('processing');
+      expect(claimed.lockedAt).toBeInstanceOf(Date);
+      await expect(events.claim({ now: new Date(now.getTime() + 1_000), limit: 1 })).resolves.toHaveLength(0);
+
+      await pool.query(
+        `update inbound_webhook_events set locked_at = now() - interval '6 minutes' where id = $1`,
+        [claimed.id]
+      );
+      const [recovered] = await events.claim({ now: new Date(now.getTime() + 2_000), limit: 1 });
+      expect(recovered.id).toBe(claimed.id);
+      expect(recovered.attempts).toBe(claimed.attempts + 1);
+
+      await events.markProcessed(recovered.id);
+      await expect(events.peekNextRunAt()).resolves.toBeUndefined();
     } finally {
       await close();
     }

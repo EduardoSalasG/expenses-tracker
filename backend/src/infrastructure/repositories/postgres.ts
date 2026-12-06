@@ -1935,9 +1935,12 @@ export class PostgresPushDeliveryRepository implements PushDeliveryRepository {
       `with candidates as (
          select d.id
          from push_deliveries d join push_subscriptions s on s.id = d.subscription_id
-         where (d.status in ('pending', 'failed') or (d.status = 'processing' and d.locked_at < now() - interval '5 minutes'))
+         where (
+           (d.status in ('pending', 'failed') and d.next_attempt_at <= now() and (d.status = 'pending' or d.attempts < 5))
+           or (d.status = 'processing' and (d.locked_at is null or d.locked_at < now() - interval '5 minutes'))
+         )
            and s.status = 'active'
-         order by d.created_at asc
+         order by coalesce(d.next_attempt_at, d.created_at) asc, d.created_at asc
          for update of d skip locked
          limit $1
        )
@@ -1949,8 +1952,44 @@ export class PostgresPushDeliveryRepository implements PushDeliveryRepository {
     );
     return result.rows.map((row) => ({ id: row.id, subscriptionId: row.subscription_id, endpoint: row.endpoint, p256dh: row.p256dh, auth: row.auth, payload: row.payload }));
   }
-  async markSent(id: string) { await this.pool.query(`update push_deliveries set status = 'sent', sent_at = now(), locked_at = null, error_message = null, attempts = attempts + 1, updated_at = now() where id = $1 and status = 'processing'`, [id]); }
-  async markFailed(id: string, errorMessage: string) { await this.pool.query(`update push_deliveries set status = 'failed', locked_at = null, error_message = $2, attempts = attempts + 1, updated_at = now() where id = $1 and status = 'processing'`, [id, errorMessage.slice(0, 500)]); }
+  async markSent(id: string) { await this.pool.query(`update push_deliveries set status = 'sent', sent_at = now(), locked_at = null, next_attempt_at = null, error_message = null, attempts = attempts + 1, updated_at = now() where id = $1 and status = 'processing'`, [id]); }
+  async markFailed(id: string, errorMessage: string) {
+    await this.pool.query(
+      `update push_deliveries
+       set status = 'failed',
+           locked_at = null,
+           error_message = $2,
+           attempts = attempts + 1,
+           next_attempt_at = case
+             when attempts + 1 >= 5 then null
+             else now() + interval '1 second' * least(300::double precision, power(2::double precision, (attempts + 1)::double precision))
+           end,
+           updated_at = now()
+       where id = $1 and status = 'processing'`,
+      [id, errorMessage.slice(0, 500)]
+    );
+  }
+  async peekNextRunAt() {
+    const result = await this.pool.query(
+      `select min(next_run_at) as next_run_at
+       from (
+         select d.next_attempt_at as next_run_at
+         from push_deliveries d join push_subscriptions s on s.id = d.subscription_id
+         where d.status in ('pending', 'failed')
+           and d.next_attempt_at is not null
+           and s.status = 'active'
+         union all
+         select d.locked_at + interval '5 minutes'
+         from push_deliveries d join push_subscriptions s on s.id = d.subscription_id
+         where d.status = 'processing'
+           and d.locked_at is not null
+           and s.status = 'active'
+       ) upcoming`
+    );
+    const value = result.rows[0]?.next_run_at;
+    if (!value) return undefined;
+    return value instanceof Date ? value : new Date(value);
+  }
 }
 
 export class PostgresTelegramLinkTokenRepository implements TelegramLinkTokenRepository {

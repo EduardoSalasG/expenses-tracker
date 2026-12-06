@@ -1669,22 +1669,74 @@ export class InMemoryPushSubscriptionRepository implements PushSubscriptionRepos
 }
 
 export class InMemoryPushDeliveryRepository implements PushDeliveryRepository {
-  private readonly deliveries: Array<{ id: string; expenseId: string; subscriptionId: string; payload: { title: string; body: string; url: string }; status: 'pending' | 'processing' | 'sent' | 'failed' }> = [];
-  constructor(private readonly subscriptions: InMemoryPushSubscriptionRepository) {}
+  private readonly deliveries: Array<{
+    id: string;
+    expenseId: string;
+    subscriptionId: string;
+    payload: { title: string; body: string; url: string };
+    status: 'pending' | 'processing' | 'sent' | 'failed';
+    attempts: number;
+    nextAttemptAt?: Date;
+    lockedAt?: Date;
+  }> = [];
+  constructor(private readonly subscriptions: InMemoryPushSubscriptionRepository, private readonly now: () => Date = () => new Date()) {}
   async enqueue(input: { expenseId: string; subscriptionId: string; payload: { title: string; body: string; url: string } }) {
-    if (!this.deliveries.some((delivery) => delivery.expenseId === input.expenseId && delivery.subscriptionId === input.subscriptionId)) this.deliveries.push({ id: randomUUID(), ...input, status: 'pending' });
+    if (!this.deliveries.some((delivery) => delivery.expenseId === input.expenseId && delivery.subscriptionId === input.subscriptionId)) {
+      this.deliveries.push({ id: randomUUID(), ...input, status: 'pending', attempts: 0, nextAttemptAt: this.now() });
+    }
   }
   async takePending(limit: number) {
-    const pending = this.deliveries.filter((delivery) => delivery.status === 'pending' || delivery.status === 'failed').slice(0, limit);
-    pending.forEach((delivery) => { delivery.status = 'processing'; });
+    const now = this.now();
+    const leaseCutoff = new Date(now.getTime() - 300_000);
     const subscriptions = await this.subscriptions.listActiveByUserIds([]);
+    const activeSubscriptionIds = new Set(subscriptions.map((subscription) => subscription.id));
+    const pending = this.deliveries
+      .filter((delivery) =>
+        activeSubscriptionIds.has(delivery.subscriptionId) && (
+          ((delivery.status === 'pending' || (delivery.status === 'failed' && delivery.attempts < 5)) && delivery.nextAttemptAt !== undefined && delivery.nextAttemptAt <= now) ||
+          (delivery.status === 'processing' && delivery.lockedAt !== undefined && delivery.lockedAt <= leaseCutoff)
+        )
+      )
+      .slice(0, limit);
+    pending.forEach((delivery) => {
+      delivery.status = 'processing';
+      delivery.lockedAt = now;
+    });
     return pending.flatMap((delivery) => {
       const subscription = subscriptions.find((item) => item.id === delivery.subscriptionId);
       return subscription ? [{ ...delivery, endpoint: subscription.endpoint, p256dh: subscription.p256dh, auth: subscription.auth }] : [];
     });
   }
-  async markSent(id: string) { const delivery = this.deliveries.find((item) => item.id === id && item.status === 'processing'); if (delivery) delivery.status = 'sent'; }
-  async markFailed(id: string, _errorMessage: string) { const delivery = this.deliveries.find((item) => item.id === id && item.status === 'processing'); if (delivery) delivery.status = 'failed'; }
+  async markSent(id: string) {
+    const delivery = this.deliveries.find((item) => item.id === id && item.status === 'processing');
+    if (delivery) {
+      delivery.status = 'sent';
+      delivery.attempts += 1;
+      delivery.lockedAt = undefined;
+      delivery.nextAttemptAt = undefined;
+    }
+  }
+  async markFailed(id: string, _errorMessage: string) {
+    const delivery = this.deliveries.find((item) => item.id === id && item.status === 'processing');
+    if (!delivery) return;
+    delivery.status = 'failed';
+    delivery.attempts += 1;
+    delivery.lockedAt = undefined;
+    delivery.nextAttemptAt = delivery.attempts >= 5
+      ? undefined
+      : new Date(this.now().getTime() + Math.min(300_000, 1_000 * 2 ** delivery.attempts));
+  }
+  async peekNextRunAt() {
+    const activeSubscriptionIds = new Set((await this.subscriptions.listActiveByUserIds([])).map((subscription) => subscription.id));
+    const times = this.deliveries.flatMap((delivery) => {
+      if (!activeSubscriptionIds.has(delivery.subscriptionId)) return [];
+      if ((delivery.status === 'pending' || (delivery.status === 'failed' && delivery.attempts < 5)) && delivery.nextAttemptAt) return [delivery.nextAttemptAt];
+      if (delivery.status === 'processing' && delivery.lockedAt) return [new Date(delivery.lockedAt.getTime() + 300_000)];
+      return [];
+    });
+    if (!times.length) return undefined;
+    return new Date(Math.min(...times.map((time) => time.getTime())));
+  }
 }
 
 export class InMemoryTelegramLinkTokenRepository implements TelegramLinkTokenRepository {

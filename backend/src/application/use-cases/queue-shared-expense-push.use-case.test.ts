@@ -40,6 +40,24 @@ describe('QueueSharedExpensePushUseCase', () => {
     }));
   });
 
+  it('activates push processing after enqueueing at least one delivery', async () => {
+    const deliveries = { enqueue: vi.fn().mockResolvedValue(undefined) };
+    const onQueued = vi.fn();
+    const useCase = new QueueSharedExpensePushUseCase(
+      { findById: vi.fn().mockResolvedValue({ id: 'account-1', type: 'shared', name: 'Casa' }), listMembers: vi.fn().mockResolvedValue([
+        { userId: 'user-1', status: 'active' }, { userId: 'user-2', status: 'active' }
+      ]) },
+      { listActiveByUserIds: vi.fn().mockResolvedValue([{ id: 'subscription-2', userId: 'user-2' }]) },
+      deliveries,
+      onQueued
+    );
+
+    await useCase.execute({ id: 'expense-1', financialAccountId: 'account-1', createdByUserId: 'user-1', concept: 'Frutas', amount: 5000, currency: 'CLP' });
+
+    expect(deliveries.enqueue).toHaveBeenCalledTimes(1);
+    expect(onQueued).toHaveBeenCalledTimes(1);
+  });
+
   it('does not enqueue a delivery for personal accounts', async () => {
     const deliveries = { enqueue: vi.fn() };
     const useCase = new QueueSharedExpensePushUseCase(

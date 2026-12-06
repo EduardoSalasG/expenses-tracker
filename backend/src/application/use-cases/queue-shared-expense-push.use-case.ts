@@ -4,7 +4,8 @@ export class QueueSharedExpensePushUseCase {
   constructor(
     private readonly accounts: Pick<FinancialAccountRepository, 'findById' | 'listMembers'>,
     private readonly subscriptions: Pick<PushSubscriptionRepository, 'listActiveByUserIds'>,
-    private readonly deliveries: Pick<PushDeliveryRepository, 'enqueue'>
+    private readonly deliveries: Pick<PushDeliveryRepository, 'enqueue'>,
+    private readonly onQueued?: () => void
   ) {}
 
   async execute(expense: { id: string; financialAccountId?: string; createdByUserId: string; concept: string; amount: number; currency: string }) {
@@ -28,6 +29,7 @@ export class QueueSharedExpensePushUseCase {
       subscriptionId: subscription.id,
       payload
     })));
+    if (subscriptions.length > 0) this.onQueued?.();
   }
 }
 

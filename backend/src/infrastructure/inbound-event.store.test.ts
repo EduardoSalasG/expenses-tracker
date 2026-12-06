@@ -21,4 +21,33 @@ describe('InMemoryInboundEventStore', () => {
     }
     expect(await store.claim({ now: new Date(now.getTime() + 120_000) })).toEqual([]);
   });
+
+  it('recovers processing events only after their lease expires and clears the lease when processed', async () => {
+    const store = new InMemoryInboundEventStore();
+    const now = new Date('2026-09-18T00:00:00Z');
+    await store.enqueue({ channel: 'telegram', providerEventId: 'lease-1', payload: {}, now });
+
+    const [first] = await store.claim({ now });
+    expect(first.lockedAt).toEqual(now);
+    expect(await store.claim({ now: new Date(now.getTime() + 299_999) })).toEqual([]);
+
+    const [recovered] = await store.claim({ now: new Date(now.getTime() + 300_000) });
+    expect(recovered.id).toBe(first.id);
+    expect(recovered.attempts).toBe(2);
+
+    await store.markProcessed(recovered.id);
+    expect(await store.peekNextRunAt()).toBeUndefined();
+  });
+
+  it('exposes the next concrete wake time for retries and processing leases', async () => {
+    const store = new InMemoryInboundEventStore();
+    const now = new Date('2026-09-18T00:00:00Z');
+    await store.enqueue({ channel: 'telegram', providerEventId: 'wake-lease', payload: {}, now });
+
+    const [event] = await store.claim({ now });
+    expect(await store.peekNextRunAt()).toEqual(new Date(now.getTime() + 300_000));
+
+    await store.markFailed({ id: event.id, attempts: event.attempts, now, errorMessage: 'temporary' });
+    expect(await store.peekNextRunAt()).toEqual(new Date(now.getTime() + 2_000));
+  });
 });

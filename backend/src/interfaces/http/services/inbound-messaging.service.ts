@@ -145,15 +145,18 @@ export class InboundMessagingService {
 
   async enqueue(batch: InboundMessagingBatch) {
     const now = new Date();
+    let accepted = 0;
     for (const [index, message] of batch.messages.entries()) {
       const providerEventId = message.providerMessageId ?? `${message.providerUserId ?? message.replyTo ?? 'unknown'}:${index}:${message.message}`;
-      await this.container.inboundEvents.enqueue({
+      const result = await this.container.inboundEvents.enqueue({
         channel: batch.channel,
         providerEventId,
         payload: { ...batch, messages: [message], statuses: [] },
         now
       });
+      if (result.accepted) accepted += 1;
     }
+    if (accepted > 0) this.container.queueScheduler.trigger('inbound');
   }
 
   async processPending(limit = 10) {
@@ -168,7 +171,7 @@ export class InboundMessagingService {
         this.container.logger.warn('Inbound event processing failed.', { eventId: event.id, attempts: event.attempts });
       }
     }
-    return events.length;
+    return { processed: events.length, nextRunAt: await this.container.inboundEvents.peekNextRunAt() };
   }
 
   private async buildTelegramLoginUrl(chatId: string) {

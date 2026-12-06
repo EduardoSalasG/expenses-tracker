@@ -434,7 +434,7 @@ Every HTTP response includes `X-Request-ID`. The frontend generates it for brows
 docker logs expenses-tracker-backend | jq 'select(.requestId == "<uuid>")'
 ```
 
-HTTP completion events are named `http_request_completed` and contain `requestId`, `method`, normalized `route`, `statusCode`, and `durationMs`. Failed HTTP handling emits `http_request_failed`; lifecycle events include `api_started`, `api_shutdown_requested`, `api_stopped`, `api_readiness_checked`, `inbound_worker_started`, and `inbound_worker_stopped`.
+HTTP completion events are named `http_request_completed` and contain `requestId`, `method`, normalized `route`, `statusCode`, and `durationMs`. Failed HTTP handling emits `http_request_failed`; lifecycle events include `api_started`, `api_shutdown_requested`, `api_stopped`, `api_readiness_checked`, `wake_on_demand_queues_registered`, `queue_drain_failed`, `push_delivery_sent`, and `push_delivery_failed`.
 
 Do not log OTP values, JWTs, refresh tokens, Telegram bot tokens, webhook secrets, full authorization headers, request bodies, query strings, emails, phone numbers, or database URLs. The app uses no external telemetry service or client-side error reporting.
 
