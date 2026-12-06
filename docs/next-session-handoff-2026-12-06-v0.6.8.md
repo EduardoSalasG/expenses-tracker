@@ -54,18 +54,19 @@ Release `v0.6.8` promovido y desplegado en producción.
   - `https://api.expenses-tracker.eduardosalasg.dev/health/live` → `{"status":"ok"}`;
   - `https://api.expenses-tracker.eduardosalasg.dev/health/ready` → `{"status":"ok","checks":{"database":"ok"}}`;
   - `https://api.expenses-tracker.eduardosalasg.dev/api/docs` con redirect resuelto → HTTP 200.
+- Neon: primera validación scale-to-zero exitosa. El endpoint `ep-square-wave-acyo6u16` registró `suspend_compute` orgánico `finished` a las 2026-12-06 17:55:45–17:55:46 UTC (`total_duration_ms: 945`); la lectura posterior mostró `current_state: idle`, `last_active: 2026-12-06T17:49:01Z` y `started_at` vacío.
 
 ## Riesgos/gaps conocidos
 
-1. **Validación Neon pendiente**: la arquitectura ya está desplegada, pero el ahorro real debe confirmarse observando operaciones del proyecto `still-forest-47628555`, endpoint `ep-square-wave-acyo6u16`, región `aws-sa-east-1`, durante horas muertas. Se esperan pares orgánicos `suspend_compute`/`start_compute` y estado `idle` cuando no haya actividad.
+1. **Observación Neon continua**: la primera suspensión orgánica ya quedó confirmada, pero el ahorro real debe medirse durante días normales observando pares `start_compute`/`suspend_compute` del proyecto `still-forest-47628555`, endpoint `ep-square-wave-acyo6u16`, región `aws-sa-east-1`.
 2. Probes externos: `/health/ready` consulta Postgres. Si un monitor externo la llama con intervalo menor a 300 segundos, puede mantener Neon despierto aunque las colas ya no hagan polling. `/health/live` es la sonda que no debería consultar DB.
 3. Como antes, un crash entre envío push exitoso y `markSent` puede producir reenvío duplicado; esta garantía no empeora, pero tampoco se resolvió.
 4. Los comandos one-shot `worker:inbound-events` y `worker:push-deliveries` siguen disponibles solo para recuperación manual; no deben convertirse en daemons ni reintroducirse como contenedores always-on.
 
 ## Siguiente slice recomendado
 
-1. Esperar una ventana real de baja actividad y revisar operaciones/estado Neon con acceso de solo lectura.
-2. Si Neon sigue `active`, auditar probes externos antes de tocar código:
+1. Revisar operaciones/estado Neon después de varios días de uso normal para cuantificar el ahorro y confirmar ciclos orgánicos `start_compute`/`suspend_compute`.
+2. Si Neon vuelve a permanecer `active` durante horas muertas, auditar probes externos antes de tocar código:
    - quién llama `/health/ready` y con qué intervalo;
    - si Nginx/uptime monitors pueden cambiarse a `/health/live`;
    - cualquier cron externo o integración que consulte la API/DB.

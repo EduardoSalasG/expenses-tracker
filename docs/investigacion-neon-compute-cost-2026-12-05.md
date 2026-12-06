@@ -1,7 +1,7 @@
 # Investigación: costo de compute en Neon por polling de workers
 
 Fecha: 2026-12-05
-Estado: implementación wake-on-demand completada en la rama `wake-on-demand-queue-processing`; validación operativa de Neon pendiente después del deploy. La evidencia de las secciones siguientes describe el estado histórico antes del fix.
+Estado: implementación wake-on-demand desplegada en producción como `v0.6.8`; primera validación operativa de Neon exitosa (`suspend_compute` orgánico y `current_state: idle`). La evidencia de las secciones siguientes describe el estado histórico antes del fix.
 Origen: análisis de costos de infraestructura encargado por el usuario tras observar que expenses-tracker consumía casi tanto Neon como omnidance (factura total noviembre ~US$38 por los tres proyectos: omnidance-prd, expenses-tracker-prd, video-repo-prd).
 
 ## Resumen ejecutivo
@@ -20,7 +20,7 @@ La opción C quedó implementada en la rama `wake-on-demand-queue-processing` co
 
 Evidencia local obtenida: migración `043` aplicada por bootstrap contra PostgreSQL real efímero; suite de integración PostgreSQL **227/227 passed** incluyendo backoff push y recuperación de lease inbound; suite unitaria backend **218 passed, 8 skipped**; build y lint backend en verde; OpenSpec strict válido.
 
-Validación todavía pendiente: esto **no prueba todavía scale-to-zero en producción**. Después del deploy hay que observar horas sin actividad y confirmar en Neon operaciones orgánicas `suspend_compute`/`start_compute`, además de `current_state: idle` cuando corresponda. También conviene confirmar que ningún probe externo llame periódicamente `/health/ready`, porque esa ruta consulta la base y podría mantener despierto el compute aunque las colas ya no lo hagan.
+Primera validación productiva: tras el deploy de `v0.6.8`, Neon registró `suspend_compute` orgánico `finished` a las 2026-12-06 17:55:45–17:55:46 UTC (`total_duration_ms: 945`) para `ep-square-wave-acyo6u16`; la lectura posterior mostró `current_state: idle`, `last_active: 2026-12-06T17:49:01Z` y `started_at` vacío. Esto confirma que el compute pudo entrar en scale-to-zero después del retiro del polling. Aun así conviene observar ciclos posteriores de `start_compute`/`suspend_compute` durante días normales y confirmar que ningún probe externo llame periódicamente `/health/ready`, porque esa ruta consulta la base y podría mantener despierto el compute.
 
 ## Evidencia histórica previa al fix
 
